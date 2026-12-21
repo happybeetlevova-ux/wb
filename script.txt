@@ -702,11 +702,47 @@ function readDayRows_() {
 }
 
 /* ================= веб-приложение ================= */
+/* Факт WB: серверный ответ ограничен одним артикулом; только чтение. */
+function wbFactDate_(v) {
+  if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return null;
+  var t=Date.parse(v+'T00:00:00Z');
+  return isFinite(t)&&new Date(t).toISOString().slice(0,10)===v?t:null;
+}
+function wbFact_(p) {
+  var sku=String(p.nm||''), f=String(p.from||''), t=String(p.to||'');
+  var start=wbFactDate_(f),end=wbFactDate_(t);
+  if(!/^[1-9]\d{3,15}$/.test(sku)||start===null||end===null||end<start||end-start>89*86400000)
+    return {ok:false,error:'bad_range'};
+  var tax=Number(p.tax),base=String(p.base||'');
+  if(p.tax==null||String(p.tax).trim()===''||!isFinite(tax)||tax<0||tax>1||(base!=='pay'&&base!=='retail'))
+    return {ok:false,error:'bad_tax'};
+  var all=readDayRows_(),first=finFirst_(all),last=setting_('finLast');
+  var selected=all.filter(function(r){return String(r[1])===sku&&r[0]>=f&&r[0]<=t;});
+  if(!selected.length)return {ok:false,error:'no_rows'};
+  var rep=buildReport(selected,[],readCosts_(),[],f,t,{tax:tax,base:base,finFirst:first,finLast:last});
+  var item=rep.items.filter(function(o){return String(o.nm)===sku;})[0];
+  if(!item)return {ok:false,error:'no_rows'};
+  var adsAt=String(setting_('adsAt')||'');
+  var fact={schema:'wb-fact/v1',currency:'RUB',sku:sku,from:f,to:t,
+    refreshedAt:new Date().toISOString(),finFirst:wbFactDate_(first)!==null?first:null,
+    finLast:wbFactDate_(last)!==null?last:null,
+    adsAt:/^\d{4}-\d\d-\d\dT/.test(adsAt)&&isFinite(Date.parse(adsAt))?adsAt:null,
+    estimated:!!(rep.estDays&&rep.estDays.length),warnings:[]};
+  if(setting_('errFin'))fact.warnings.push('finance');
+  if(setting_('errAds'))fact.warnings.push('ads');
+  if(setting_('errStat'))fact.warnings.push('sales');
+  ['revenue','pay','adSum','log','stor','acc','pen','other','tax','costSum','profit','netQ','dlv','back','ordQ','cancQ'].forEach(function(k){fact[k]=item[k];});
+  return {ok:true,fact:fact};
+}
+
 function doGet(e) {
   var p = (e && e.parameter) || {};
   try {
     if (p.action === 'ping') return json_({ ok: true, v: VERSION, app: 'wbstat' });
     if (String(p.key || '') !== appKey_()) return json_({ ok: false, error: 'wrong_key' });
+    if (p.action === 'fact') {
+      try { return json_(wbFact_(p)); } catch (_) { return json_({ok:false,error:'fact_unavailable'}); }
+    }
     if (p.action === 'report') {
       var from = String(p.from || daysAgo_(30)).slice(0, 10), to = String(p.to || day_(new Date())).slice(0, 10), ss = SpreadsheetApp.getActive();
       var rows = readDayRows_(), costs = readCosts_();
