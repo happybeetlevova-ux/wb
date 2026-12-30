@@ -136,7 +136,7 @@ const iso=d=>{const z=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+z(
 const ddmm=s=>s?s.slice(8,10)+"."+s.slice(5,7):"";
 function range(){
   const t=new Date(),y=t.getFullYear(),m=t.getMonth(),D=n=>iso(new Date(Date.now()-n*864e5));
-  switch(S.per){case"7":return [D(6),iso(t),"7 дней"];case"30":return [D(29),iso(t),"30 дней"];case"90":return [D(89),iso(t),"90 дней"];
+  switch(S.per){case"7":return [D(6),iso(t),"7 дней"];case"28":return [D(27),iso(t),"28 дней"];case"30":return [D(29),iso(t),"30 дней"];case"90":return [D(89),iso(t),"90 дней"];
     case"m":return [iso(new Date(y,m,1)),iso(t),new Date(y,m,1).toLocaleDateString("ru-RU",{month:"long"})];
     case"pm":return [iso(new Date(y,m-1,1)),iso(new Date(y,m,0)),new Date(y,m-1,1).toLocaleDateString("ru-RU",{month:"long"})];
     default:return [S.from||D(29),S.to||iso(t),ddmm(S.from)+"–"+ddmm(S.to)]}
@@ -149,11 +149,13 @@ async function gGet(p,options={}){
 }
 async function gPost(b){let r;try{r=await fetch(S.url,{method:"POST",redirect:"follow",body:JSON.stringify(Object.assign({key:S.key},b))})}catch(e){throw new Error("Нет связи с Google.")}return r.json()}
 const errText=e=>e==="wrong_key"?"Ключ доступа не подходит. Посмотрите его в таблице: меню «WB Аналитика» → «Показать ключ доступа».":e;
+let loadRequest=0;
 async function load(){
+  const request=++loadRequest;
   if(!S.url||!S.key){render();return}
   const [from,to]=range();loading=true;err="";render();
-  try{const d=await gGet({action:"report",key:S.key,from,to,tax:S.tax,base:S.base});if(!d.ok)throw new Error(errText(d.error));d.at=Date.now();R=d;try{localStorage.setItem(CK,JSON.stringify(d))}catch(e){}}
-  catch(e){err=e.message}
+  try{const d=await gGet({action:"report",key:S.key,from,to,tax:S.tax,base:S.base});if(!d.ok)throw new Error(errText(d.error));if(request!==loadRequest)return;d.at=Date.now();R=d;try{localStorage.setItem(CK,JSON.stringify(d))}catch(e){}}
+  catch(e){if(request!==loadRequest)return;err=e.message}
   loading=false;render();
 }
 /* ---------- показатели ---------- */
@@ -275,22 +277,29 @@ async function exportXlsx(btn){
 }
 const SORTS=[["revenue","Выручка"],["profit","Прибыль"],["margin","Маржа"],["drr","ДРР"],["buy","Выкуп"],["stock","Остаток"]];
 /* Зоны риска используют отдельные снимки и настройки текущего сеанса. */
-let riskOpen=false,riskDays=28,riskOnly=false;
+let riskOpen=false,riskOnly=false;
 const riskOverrides=new Map(),riskExpanded=new Set();
-const riskLabels={28:'28 дней',90:'90 дней',60:'60 дней FBS'};
 const riskShort={green:'цель',yellow:'внимание',red:'риск',gray:'нет оценки'};
 const riskEntry=()=>
   `<div class="card"><button type="button" class="btn main" data-act="risk-open">Зоны риска WB</button></div>`;
 const riskToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format();
-let riskReport=null,riskRequest=0,riskLoading=false;
 const localDate=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'});
 function localPlan(){return LocalWbPlan.read(localStorage)}
+function currentRiskReport(){
+  const [from,to]=range();
+  return [from,to,!S.url||!S.key?{reason:'Подключите таблицу WB в разделе «Ещё»'}:
+    err?{reason:'Отчёт WB не обновился. Проверьте подключение и повторите обновление'}:
+    loading?{reason:'Загружаем отчёт WB за выбранный период'}:WorkshopEconomy.current(R,from,to)];
+}
 function riskState(){
-  const packet=localPlan(),items=R?.items||[];
-  const catalog=[...items,...(packet.rows||[]).filter(row=>!items.some(item=>String(item.nm)===row.sku))
+  const [from,to,result]=currentRiskReport(),packet=localPlan(),items=result.report?.items||[];
+  const catalog=[...items,...(packet.rows||[]).filter(row=>!items.some(item=>String(item?.nm)===row.sku))
     .map(row=>({nm:row.sku,title:'Артикул '+row.sku}))];
-  return WbRisk.build(WorkshopEconomy.source(riskReport,LocalWbPlan.forRisks(packet),riskDays,riskToday(),catalog,S.url),
-    riskDays,riskToday(),riskOverrides);
+  const data=WorkshopEconomy.source(result,LocalWbPlan.forRisks(packet),from,to,catalog);
+  const today=new Date(), model=WbRisk.build(data,data.days,iso(today),riskOverrides);
+  const bySku=new Map();
+  for(const item of items)if(item?.nm)bySku.set(String(item.nm),bySku.has(String(item.nm))?null:item);
+  return {...model,result,bySku};
 }
 function riskMessage(){
   const p=localPlan();
@@ -307,17 +316,20 @@ function riskPlanHtml(sku){
     ' · цена после скидки '+money(r.price)+' · прибыль с продажи '+money(r.profit)+
     ' · маржа '+margin+' · прибыль/час '+money(r.perHour)+'</p>';
 }
-async function riskLoad(){
-  const request=++riskRequest, days=riskDays, today=riskToday();
-  riskLoading=true; riskReport=null; riskRenderRows();
-  const [from,to]=WorkshopEconomy.range(days,today);
-  let report;
-  if(S.url&&S.key){
-    try { report=await gGet({action:"report",key:S.key,from,to,tax:S.tax,base:S.base},{signal:AbortSignal.timeout(15000)}); } catch (_) {}
-  }
-  if(request!==riskRequest||!riskOpen)return;
-  if(report?.ok===true&&report.from===from&&report.to===to&&Array.isArray(report.items))riskReport=report;
-  riskLoading=false; riskRenderRows();
+function reportObservations(item){
+  if(!item)return '';
+  const x=m(item);
+  const rows=[
+    ['Выручка',item.revenue,rub],['Расчётная прибыль',item.profit,rub],
+    ['Количество по сводке, шт.',item.netQ,n=>n1(n,0)],
+    ['Расчётный выкуп',x.buy,n=>pct(n,0)],['Расчётная маржа',x.margin,n=>pct(n,1)],
+    ['ДРР от заказов по сводке',x.drrO,n=>pct(n,1)],['Логистика за период',item.log,rub],
+    ['Доставки по сводке',item.dlv,n=>n1(n,0)],['Отказы по сводке',item.back,n=>n1(n,0)]
+  ].filter(([,n])=>typeof n==='number'&&Number.isFinite(n));
+  if(!rows.length)return '';
+  return '<div class="hint" data-wb-observations><b>Отчёт WB · показатели экрана «Товары»</b>'+
+    rows.map(([name,value,format])=>'<div>'+esc(name)+' · '+esc(format(value))+'</div>').join('')+
+    '<small>Отдельная выборка за 60 дней FBS здесь недоступна.</small></div>';
 }
 function riskValue(m){
   if(typeof m.value!=='number')return '—';
@@ -325,15 +337,15 @@ function riskValue(m){
   if(m.unit==='percent')return pct(m.value,2);
   return n1(m.value,1)+' дн.';
 }
-function riskRow(r,i){
+function riskRow(r,i,item){
   const key=r.p.channel+'-'+i+'-'+r.id;
   const settings=r.p.channel==='wb'&&/^[1-9]\d{3,15}$/.test(r.id);
   return `<details class="risk-row" data-risk-row="${esc(key)}" ${riskExpanded.has(key)?'open':''}>
     <summary><b>${esc(r.p.title||r.id||'Без названия')}</b>
-      <small>${r.p.channel==='wb'?'Артикул '+esc(r.id||'не указан'):'Опт'}</small>
+      <small>${r.p.channel==='wb'?'Артикул '+esc(r.id||'не указан')+(r.p.art?' · '+esc(r.p.art):''):'Опт'}</small>
       <span class="risk-dots">${r.indicators.map(m=>`<span class="risk-${m.color}" title="${m.name} — ${m.label}">${m.name} · ${riskShort[m.color]}</span>`).join('')}</span>
     </summary>
-    ${riskPlanHtml(r.id)}<div class="risk-card-grid">${r.indicators.map(m=>`<div class="risk-item risk-${m.color}" data-risk-metric="${m.key}">
+    ${riskPlanHtml(r.id)}${reportObservations(item)}<div class="risk-card-grid">${r.indicators.map(m=>`<div class="risk-item risk-${m.color}" data-risk-metric="${m.key}">
       <h3>${m.name}</h3><div class="risk-value">${riskValue(m)}</div><b class="risk-status">${m.label}</b>
       <p>${esc(m.reason)}</p>${m.meta?`<p>${esc(m.meta)}</p>`:''}
       <small>${m.formula}</small>
@@ -344,8 +356,8 @@ function riskRow(r,i){
 }
 function riskHtml(){
   return `<section class="card risk-page"><button type="button" class="btn" data-act="risk-back">← Товары</button>
-    <h2>Зоны риска WB</h2><p class="hint" id="riskEconomyInfo" aria-live="polite"></p><button type="button" class="btn" data-act="risk-refresh">Обновить сверку</button>
-    <div class="risk-controls"><label>Период <select id="riskDays" class="inp">${[28,90,60].map(days=>`<option value="${days}" ${days===riskDays?'selected':''}>${riskLabels[days]}</option>`).join('')}</select></label>
+    <h2>Зоны риска WB</h2><p class="hint" id="riskEconomyInfo" aria-live="polite"></p><button type="button" class="btn" data-act="risk-refresh" ${loading?"disabled":""}>Обновить сверку</button>
+    <div class="risk-controls">
     <label class="risk-check"><input type="checkbox" id="riskOnly" ${riskOnly?'checked':''}> Риски и товары без оценки</label></div>
     <p class="hint" id="riskPeriodInfo"></p><p class="hint" id="riskCounts" aria-live="polite"></p>
     <div id="riskRows"></div></section>`;
@@ -354,11 +366,14 @@ function riskRenderRows(){
   const el=$('#riskRows');if(!el)return;
   const model=riskState(),totals=WbRisk.summarize(model.rows,riskOnly);
   $('#riskCounts').textContent=`WB ${totals.wb} · с рисками ${totals.problems} · без полной оценки ${totals.unrated} · опт ${totals.wholesale} · показано ${totals.visible.length}`;
-  const p=model.period,dateLabel=v=>v?ddmm(v)+'.'+v.slice(0,4):'—';
-  $('#riskPeriodInfo').textContent=p?.legacy?`${dateLabel(p.from)}–${dateLabel(p.to)} · отчёт WB получен · полнота финансовых данных не подтверждена`:p?`${dateLabel(p.from)}–${dateLabel(p.to)} · ${p.kind==='fbs'?'операции FBS':'финансовый отчёт'} · покрытие по ${dateLabel(p.kind==='fbs'?p.deliveryThrough:p.financeThrough)} · снимок ${dateLabel(p.receivedAt)}`:
-    'Нет сопоставимого снимка за выбранный период';
+  const p=model.period;
+  const label=v=>ddmm(v)+'.'+v.slice(0,4);
+  $('#riskPeriodInfo').textContent=p
+    ? label(p.from)+'–'+label(p.to)+' · отчёт экрана «Товары» · загружен '+localDate.format(p.receivedAt)+' МСК'
+      +(p.legacy?' · полнота финансовых данных не подтверждена':'')
+    : model.result.reason||'Период отчёта не подтверждён';
   $('#riskEconomyInfo').textContent=riskMessage();
-  el.innerHTML=totals.visible.length?totals.visible.map(r=>riskRow(r,model.rows.indexOf(r))).join(''):'<p class="hint">В списке нет товаров для выбранного фильтра.</p>';
+  el.innerHTML=totals.visible.length?totals.visible.map(r=>riskRow(r,model.rows.indexOf(r),model.period?model.bySku.get(r.id):null)).join(''):'<p class="hint">В списке нет товаров для выбранного фильтра.</p>';
 }
 function riskSettings(id){
   const match=riskState().rows.find(r=>r.id===id&&r.p.channel==='wb');if(!match)return;
@@ -441,7 +456,7 @@ function moreHtml(){
 function render(){
   document.querySelectorAll(".tabs button").forEach(b=>b.classList.toggle("on",b.dataset.v===S.view));
   $("#per").textContent=range()[2];
-  $("#per").hidden=S.view==='goods'&&riskOpen;
+
   const M=$("#main");M.innerHTML=(loading&&R?`<p class="hint" style="text-align:center"><span class="spin"></span> Обновляю…</p>`:"")+(S.view==="goods"?goodsHtml():S.view==="stock"?stockHtml():S.view==="more"?moreHtml():sumHtml());
   const qi=$("#q");if(qi)qi.oninput=()=>{q=qi.value.trim().toLowerCase();const p=qi.selectionStart;render();const n=$("#q");n.focus();n.setSelectionRange(p,p)};
   if(S.view==='goods'&&riskOpen)riskRenderRows();
@@ -450,7 +465,7 @@ function openSheet(h,mount){const s=$("#sheet");s.innerHTML=h;$("#back").hidden=
 function closeSheet(){$("#back").hidden=true;$("#sheet").innerHTML=""}
 $("#back").addEventListener("click",e=>{if(e.target.id==="back")closeSheet()});
 function openPeriod(){
-  const P=[["7","7 дней"],["30","30 дней"],["90","90 дней"],["m","Этот месяц"],["pm","Прошлый месяц"]];
+  const P=[["7","7 дней"],["28","28 дней"],["30","30 дней"],["90","90 дней"],["m","Этот месяц"],["pm","Прошлый месяц"]];
   openSheet(`<h2>Период</h2><div class="chips">${P.map(([k,l])=>`<button type="button" class="chip ${S.per===k?"on":""}" data-p="${k}">${l}</button>`).join("")}</div>
    <div class="row2"><label class="field"><span>С</span><input id="p_f" class="inp" type="date" value="${esc(S.from||range()[0])}"></label><label class="field"><span>По</span><input id="p_t" class="inp" type="date" value="${esc(S.to||range()[1])}"></label></div>
    <button type="button" class="btn main" id="p_ok">Показать за эти даты</button><p class="hint">WB хранит заказы 90 дней. Таблица копит данные дальше — до 400 дней.</p>`,s=>{
@@ -526,8 +541,8 @@ function openCosts(){
 document.addEventListener("click",e=>{
   const tb=e.target.closest(".tabs button");if(tb){riskOpen=false;S.view=tb.dataset.v;save();render();window.scrollTo(0,0);return}
   const risk=e.target.closest('[data-risk-settings]');if(risk){riskSettings(risk.dataset.riskSettings);return}
-  if(e.target.closest('[data-act=risk-open]')){riskOpen=true;render();riskLoad();window.scrollTo(0,0);return}
-  if(e.target.closest('[data-act=risk-refresh]')){riskLoad();return}
+  if(e.target.closest('[data-act=risk-open]')){riskOpen=true;render();window.scrollTo(0,0);return}
+  if(e.target.closest('[data-act=risk-refresh]')){if(!loading)load();return}
   if(e.target.closest('[data-act=risk-back]')){riskOpen=false;render();window.scrollTo(0,0);return}
   if(e.target.closest("#per")){openPeriod();return}
   const so=e.target.closest("[data-sort]");if(so){S.sort=so.dataset.sort;save();render();return}
@@ -543,13 +558,12 @@ document.addEventListener("click",e=>{
     catch(x){toast(x.message);a.disabled=false;a.textContent="Проверить и сохранить"}})()}
 });
 document.addEventListener("change",e=>{
-  if(e.target.id==='riskDays'){riskDays=Number(e.target.value);riskLoad();return}
   if(e.target.id==='riskOnly'){riskOnly=e.target.checked;riskRenderRows();return}
   if(e.target.id==="s_tax"){const v=num(e.target.value);if(v>=0&&v<=30){S.tax=v/100;save();toast("Налог "+n1(v,2)+"%");load()}else toast("Введите число от 0 до 30")}
   if(e.target.id==="s_base"){S.base=e.target.value;save();load()}
 });
 window.addEventListener("storage",e=>{if(riskOpen&&(e.key===null||e.key===LocalWbPlan.KEY))riskRenderRows()});
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState!=="visible")return;if(riskOpen)riskLoad();else if(R&&Date.now()-(R.at||0)>10*60000)load()});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState!=="visible")return;if(riskOpen)riskRenderRows();else if(!loading&&R&&Date.now()-(R.at||0)>10*60000)load()});
 document.addEventListener('toggle',e=>{
   const row=e.target.dataset?.riskRow;if(!row||!e.target.isConnected)return;
   if(e.target.open)riskExpanded.add(row);else riskExpanded.delete(row);

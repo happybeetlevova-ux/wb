@@ -65,8 +65,8 @@ function ageReason(value,today,freshDays=7){
 }
 function periodOf(snapshot,days,today){
   const from=date(snapshot?.from),to=date(snapshot?.to);
-  if(![28,90,60].includes(days)||snapshot?.days!==days||to-from+1!==days||to>today||
-    snapshot.kind!==(days===60?'fbs':'finance')||(snapshot.currency!=='RUB'&&!(snapshot.kind==='finance'&&snapshot.legacy===true&&snapshot.currency===null))||!Array.isArray(snapshot.rows))return null;
+  if(!Number.isSafeInteger(days)||days<1||snapshot?.days!==days||to-from+1!==days||to>today||
+    !['finance','fbs'].includes(snapshot.kind)||(snapshot.currency!=='RUB'&&!(snapshot.kind==='finance'&&snapshot.legacy===true&&snapshot.currency===null))||!Array.isArray(snapshot.rows))return null;
   return {...snapshot,fromDay:from,toDay:to,today};
 }
 function phase(rows,key){
@@ -222,10 +222,10 @@ function build(fixture,days,now,overrides=new Map()){
     const id=sku(p.sku),settings=overrides.get(id)||DEFAULTS;
     const status=p.channel!=='wb'?'Оптовая позиция вне WB':!validSku(id)?'Некорректный артикул WB':
       catalog.duplicates.has(id)||observations.duplicates.has(id)?'Артикул повторяется, сопоставление недоступно':
-      !period?'Нет сопоставимого снимка за выбранный период':period.sourceError?'Источник WB вернул ошибку':
+      !period?(fixture.reportReason||'Период отчёта не подтверждён'):period.sourceError?'Источник WB вернул ошибку':
       !observations.indexed.has(id)?'Нет строки SKU за выбранный период':'';
     const evaluation=key=>{
-      const applicable=p.channel==='wb'&&(key!=='hour'||p.printing===true)&&(days!==60||key==='buy');
+      const applicable=p.channel==='wb'&&(key!=='hour'||p.printing===true)&&(period?.kind!=='fbs'||key==='buy');
       return gray(key,!applicable&&key==='hour'&&p.channel==='wb'?'Изделие без печати':status,{applicable});
     };
     if(status)return {id,p,settings,indicators:Object.keys(metas).map(evaluation)};
