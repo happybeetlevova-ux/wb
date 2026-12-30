@@ -346,7 +346,7 @@ function riskRow(r,i,item){
       <span class="risk-dots">${r.indicators.map(m=>`<span class="risk-${m.color}" title="${m.name} — ${m.label}">${m.name} · ${riskShort[m.color]}</span>`).join('')}</span>
     </summary>
     ${riskPlanHtml(r.id)}${reportObservations(item)}<div class="risk-card-grid">${r.indicators.map(m=>`<div class="risk-item risk-${m.color}" data-risk-metric="${m.key}">
-      <h3>${m.name}</h3><div class="risk-value">${riskValue(m)}</div><b class="risk-status">${m.label}</b>
+      <h3>${m.name}</h3><div class="risk-value">${riskValue(m)}</div><b class="risk-status">${m.label}${m.color==='gray'?'':m.preliminary?' · Предварительно':' · Подтверждено'}</b>
       <p>${esc(m.reason)}</p>${m.meta?`<p>${esc(m.meta)}</p>`:''}
       <small>${m.formula}</small>
       ${m.applicable===false?'':`<small>Действие · ${m.action}</small>`}
@@ -365,7 +365,7 @@ function riskHtml(){
 function riskRenderRows(){
   const el=$('#riskRows');if(!el)return;
   const model=riskState(),totals=WbRisk.summarize(model.rows,riskOnly);
-  $('#riskCounts').textContent=`WB ${totals.wb} · с рисками ${totals.problems} · без полной оценки ${totals.unrated} · опт ${totals.wholesale} · показано ${totals.visible.length}`;
+  $('#riskCounts').textContent=`WB ${totals.wb} · с рисками ${totals.problems} · предварительно ${totals.preliminary} · без полной оценки ${totals.unrated} · опт ${totals.wholesale} · показано ${totals.visible.length}`;
   const p=model.period;
   const label=v=>ddmm(v)+'.'+v.slice(0,4);
   $('#riskPeriodInfo').textContent=p

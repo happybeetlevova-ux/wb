@@ -18,10 +18,18 @@ function current(report,from,to,now=Date.now()){
 }
 const observed=value=>typeof value==='number'&&Number.isFinite(value)?value:null;
 const observedCount=value=>Number.isSafeInteger(value)&&value>=0?value:null;
-function legacyRow(item,status) {
+function legacyRow(item,status,receivedAt) {
   const fbo=observedCount(item.fbo), fbs=observedCount(item.fbs);
   const stock=Date.parse(status.stockAt);
-  return {sku:String(item.nm),legacy:{log:observed(item.log),profit:observed(item.profit),
+  const fresh=value=>{
+    const time=Date.parse(value);
+    return Number.isFinite(time)&&time<=receivedAt&&receivedAt-time<STALE;
+  };
+  return {sku:String(item.nm),legacy:{
+    salesReady:!status.errStat&&fresh(status.statAt),
+    costsReady:!status.errFin&&fresh(status.finAt)&&!status.errAds&&fresh(status.adsAt),
+    netQ:observedCount(item.netQ),cost:observed(item.cost),adSum:observed(item.adSum),
+    log:observed(item.log),profit:observed(item.profit),
     deliveries:observedCount(item.dlv),refusals:observedCount(item.back),
     stock:!status.errStock&&Number.isFinite(stock)&&fbo!==null&&fbs!==null&&fbo+fbs>0?fbo+fbs:null}};
 }
@@ -40,7 +48,7 @@ function source(result,economy,from,to,currentItems) {
   return {schema:'wb-risk-report/v1',catalog:[...catalog.values()],economy,days,reportReason:reason,
     periods:report ? [{days,from,to,kind:'finance',currency:legacy?null:report.currency,legacy,receivedAt:report.at,
       financeThrough:report.status?.finLast,deliveryThrough:report.status?.deliveryThrough,
-      rows:items.filter(item=>item&&validSku(String(item.nm))).map(item=>legacy?legacyRow(item,report.status||{}):
+      rows:items.filter(item=>item&&validSku(String(item.nm))).map(item=>legacy?legacyRow(item,report.status||{},report.at):
         {...item,sku:String(item.nm),financeThrough:item.financeComplete===true?to:report.status?.finLast,
           log:item.financeComplete===true?item.financeLog:null,
           logComparable:item.financeComplete===true && Number.isFinite(item.financeLog)})}] : []};

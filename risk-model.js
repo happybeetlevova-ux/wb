@@ -190,23 +190,33 @@ function hourRisk(product,econ,unit,p){
   const value=unit.value/h;
   return indicator('hour',gradeProfit(value,p.hourTarget),'Цель '+money(p.hourTarget),{value,unit:'money',meta:format(h)+' ч на годную штуку'});
 }
-function legacyIndicators(row,product){
+function legacyIndicators(row,product,p,econ){
   const observations=row.legacy;
   const logistics=observations.log===null?'':'В отчёте за период '+money(observations.log);
   const profit=observations.profit===null?'':'Расчёт отчёта за период '+money(observations.profit);
   const stock=observations.stock===null?'':'На остатках по сводке '+format(observations.stock,0)+' шт.';
+  const a=observations, dlv=a.deliveries, back=a.refusals;
+  const buy=(!a.salesReady||!count(dlv)||dlv<10||!count(back)||back>dlv)
+    ?gray('buy',!a.salesReady?'Нет свежей статистики доставок':count(dlv)&&dlv<10?'Меньше 10 доставок':'Некорректное число доставок или отказов')
+    :indicator('buy',(dlv-back)/dlv>=p.buyTarget?'green':(dlv-back)/dlv>=p.buyFloor?'yellow':'red',
+      'Цель '+percent(p.buyTarget)+', минимум '+percent(p.buyFloor),{preliminary:true,value:(dlv-back)/dlv,
+        unit:'percent',meta:dlv+' доставок, '+back+' отказов по статистике WB. Полнота выборки не подтверждена'});
+  const value=a.profit/a.netQ;
+  const unit=a.salesReady&&a.costsReady&&a.netQ>0&&a.cost>0&&a.adSum>0&&finite(value)&&a.profit!==null
+    ?indicator('unit',gradeProfit(value,p.profitTarget),'Цель '+money(p.profitTarget),{
+      name:'Прибыль на единицу по сводке',preliminary:true,value,unit:'money',
+      formula:'Расчётная прибыль WB ÷ чистое количество по сводке (netQ)',
+      meta:a.netQ+' шт. по сводке. Использован текущий «Закуп» '+money(a.cost)+'. Полнота рекламы не подтверждена'})
+    :gray('unit','Нужны свежие источники, положительное количество, закуп и зарегистрированный расход на рекламу',{meta:profit});
+  const hour=hourRisk(product,econ,unit,p);
   return [
     gray('drr','Отчёт не подтверждает полноту расходов на рекламу за период'),
-    gray('unit','Нет подтверждённых финансовых количеств и исторической себестоимости',{meta:profit}),
+    unit,
     gray('week','Нет двух недель с подтверждённой прибылью'),
-    gray('buy','Доставки и отказы не подтверждены как одна выборка',{
-      meta:observations.deliveries===null||observations.refusals===null?'':
-        'В отчёте: доставки '+observations.deliveries+', отказы '+observations.refusals
-    }),
+    buy,
     gray('log','Нет подтверждённого числа финансовых продаж до возвратов',{meta:logistics}),
     gray('stock','Нет подтверждённого спроса за выбранный период и срока пополнения',{meta:stock}),
-    gray('hour',product.printing?'Нет подтверждённой прибыли на продажу':'Изделие без печати',
-      {applicable:product.printing===true})
+    hour.color==='gray'?hour:{...hour,preliminary:true,formula:'Прибыль на единицу по сводке ÷ время печати годной штуки'}
   ];
 }
 
@@ -230,11 +240,11 @@ function build(fixture,days,now,overrides=new Map()){
     };
     if(status)return {id,p,settings,indicators:Object.keys(metas).map(evaluation)};
     const row=observations.indexed.get(id);
-    if(period.legacy)return {id,p,settings,indicators:legacyIndicators(row,p)};
     const financial=financeReason(row,period,today),buy=buyRisk(row,period,today,settings);
     if(period.kind==='fbs')return {id,p,settings,indicators:Object.keys(metas).map(key=>key==='buy'?buy:gray(key,financial,{applicable:false}))};
     const econ=plans.duplicates.has(id)?{error:'Несколько снимков экономики с тем же SKU'}:economics(plans.indexed.get(id),today);
     if(!econ.row && fixture.economy?.error)econ.error=fixture.economy.error;
+    if(period.legacy)return {id,p,settings,indicators:legacyIndicators(row,p,settings,econ)};
     const calc=econ.row?plan(econ.row):{};
     const unit=unitRisk(row,period,financial,settings);
     return {id,p,settings,indicators:[drrRisk(row,period,financial,econ,calc,settings),unit,
@@ -247,7 +257,7 @@ function summarize(rows,onlyProblems){
   const wb=rows.filter(row=>row.p.channel==='wb');
   const isProblem=r=>r.indicators.some(m=>m.applicable!==false&&['red','yellow'].includes(m.color));
   const needsData=r=>r.indicators.some(m=>m.applicable!==false&&m.color==='gray');
-  return {wb:wb.length,wholesale:rows.length-wb.length,problems:wb.filter(isProblem).length,unrated:wb.filter(needsData).length,
+  return {wb:wb.length,wholesale:rows.length-wb.length,problems:wb.filter(isProblem).length,preliminary:wb.filter(r=>r.indicators.some(m=>m.preliminary)).length,unrated:wb.filter(needsData).length,
     visible:onlyProblems?wb.filter(r=>isProblem(r)||needsData(r)):rows};
 }
 const format=(v,d=2)=>Number(v).toLocaleString('ru-RU',{maximumFractionDigits:d});
