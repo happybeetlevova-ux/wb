@@ -66,7 +66,7 @@ function ageReason(value,today,freshDays=7){
 function periodOf(snapshot,days,today){
   const from=date(snapshot?.from),to=date(snapshot?.to);
   if(![28,90,60].includes(days)||snapshot?.days!==days||to-from+1!==days||to>today||
-    snapshot.kind!==(days===60?'fbs':'finance')||snapshot.currency!=='RUB'||!Array.isArray(snapshot.rows))return null;
+    snapshot.kind!==(days===60?'fbs':'finance')||(snapshot.currency!=='RUB'&&!(snapshot.kind==='finance'&&snapshot.legacy===true&&snapshot.currency===null))||!Array.isArray(snapshot.rows))return null;
   return {...snapshot,fromDay:from,toDay:to,today};
 }
 function phase(rows,key){
@@ -190,6 +190,26 @@ function hourRisk(product,econ,unit,p){
   const value=unit.value/h;
   return indicator('hour',gradeProfit(value,p.hourTarget),'Цель '+money(p.hourTarget),{value,unit:'money',meta:format(h)+' ч на годную штуку'});
 }
+function legacyIndicators(row,product){
+  const observations=row.legacy;
+  const logistics=observations.log===null?'':'В отчёте за период '+money(observations.log);
+  const profit=observations.profit===null?'':'Расчёт отчёта за период '+money(observations.profit);
+  const stock=observations.stock===null?'':'На остатках по сводке '+format(observations.stock,0)+' шт.';
+  return [
+    gray('drr','Отчёт не подтверждает полноту расходов на рекламу за период'),
+    gray('unit','Нет подтверждённых финансовых количеств и исторической себестоимости',{meta:profit}),
+    gray('week','Нет двух недель с подтверждённой прибылью'),
+    gray('buy','Доставки и отказы не подтверждены как одна выборка',{
+      meta:observations.deliveries===null||observations.refusals===null?'':
+        'В отчёте: доставки '+observations.deliveries+', отказы '+observations.refusals
+    }),
+    gray('log','Нет подтверждённого числа финансовых продаж до возвратов',{meta:logistics}),
+    gray('stock','Нет подтверждённого спроса за выбранный период и срока пополнения',{meta:stock}),
+    gray('hour',product.printing?'Нет подтверждённой прибыли на продажу':'Изделие без печати',
+      {applicable:product.printing===true})
+  ];
+}
+
 function build(fixture,days,now,overrides=new Map()){
   const today=date(now);
   if(!finite(today)||fixture?.schema!=='wb-risk-report/v1'||!Array.isArray(fixture.catalog))return {rows:[],period:null};
@@ -209,7 +229,9 @@ function build(fixture,days,now,overrides=new Map()){
       return gray(key,!applicable&&key==='hour'&&p.channel==='wb'?'Изделие без печати':status,{applicable});
     };
     if(status)return {id,p,settings,indicators:Object.keys(metas).map(evaluation)};
-    const row=observations.indexed.get(id),financial=financeReason(row,period,today),buy=buyRisk(row,period,today,settings);
+    const row=observations.indexed.get(id);
+    if(period.legacy)return {id,p,settings,indicators:legacyIndicators(row,p)};
+    const financial=financeReason(row,period,today),buy=buyRisk(row,period,today,settings);
     if(period.kind==='fbs')return {id,p,settings,indicators:Object.keys(metas).map(key=>key==='buy'?buy:gray(key,financial,{applicable:false}))};
     const econ=plans.duplicates.has(id)?{error:'Несколько снимков экономики с тем же SKU'}:economics(plans.indexed.get(id),today);
     if(!econ.row && fixture.economy?.error)econ.error=fixture.economy.error;
@@ -223,9 +245,10 @@ function build(fixture,days,now,overrides=new Map()){
 }
 function summarize(rows,onlyProblems){
   const wb=rows.filter(row=>row.p.channel==='wb');
-  const isProblem=r=>r.indicators.some(m=>m.applicable!==false&&m.color!=='green');
-  return {wb:wb.length,wholesale:rows.length-wb.length,problems:wb.filter(isProblem).length,
-    visible:onlyProblems?wb.filter(isProblem):rows};
+  const isProblem=r=>r.indicators.some(m=>m.applicable!==false&&['red','yellow'].includes(m.color));
+  const needsData=r=>r.indicators.some(m=>m.applicable!==false&&m.color==='gray');
+  return {wb:wb.length,wholesale:rows.length-wb.length,problems:wb.filter(isProblem).length,unrated:wb.filter(needsData).length,
+    visible:onlyProblems?wb.filter(r=>isProblem(r)||needsData(r)):rows};
 }
 const format=(v,d=2)=>Number(v).toLocaleString('ru-RU',{maximumFractionDigits:d});
 const percent=v=>format(v*100)+'%';

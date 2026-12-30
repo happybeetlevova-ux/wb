@@ -289,7 +289,7 @@ function riskState(){
   const packet=localPlan(),items=R?.items||[];
   const catalog=[...items,...(packet.rows||[]).filter(row=>!items.some(item=>String(item.nm)===row.sku))
     .map(row=>({nm:row.sku,title:'Артикул '+row.sku}))];
-  return WbRisk.build(WorkshopEconomy.source(riskReport,LocalWbPlan.forRisks(packet),riskDays,riskToday(),catalog),
+  return WbRisk.build(WorkshopEconomy.source(riskReport,LocalWbPlan.forRisks(packet),riskDays,riskToday(),catalog,S.url),
     riskDays,riskToday(),riskOverrides);
 }
 function riskMessage(){
@@ -346,16 +346,16 @@ function riskHtml(){
   return `<section class="card risk-page"><button type="button" class="btn" data-act="risk-back">← Товары</button>
     <h2>Зоны риска WB</h2><p class="hint" id="riskEconomyInfo" aria-live="polite"></p><button type="button" class="btn" data-act="risk-refresh">Обновить сверку</button>
     <div class="risk-controls"><label>Период <select id="riskDays" class="inp">${[28,90,60].map(days=>`<option value="${days}" ${days===riskDays?'selected':''}>${riskLabels[days]}</option>`).join('')}</select></label>
-    <label class="risk-check"><input type="checkbox" id="riskOnly" ${riskOnly?'checked':''}> Только проблемные товары</label></div>
+    <label class="risk-check"><input type="checkbox" id="riskOnly" ${riskOnly?'checked':''}> Риски и товары без оценки</label></div>
     <p class="hint" id="riskPeriodInfo"></p><p class="hint" id="riskCounts" aria-live="polite"></p>
     <div id="riskRows"></div></section>`;
 }
 function riskRenderRows(){
   const el=$('#riskRows');if(!el)return;
   const model=riskState(),totals=WbRisk.summarize(model.rows,riskOnly);
-  $('#riskCounts').textContent=`WB ${totals.wb} · проблемных ${totals.problems} · опт ${totals.wholesale} · показано ${totals.visible.length}`;
+  $('#riskCounts').textContent=`WB ${totals.wb} · с рисками ${totals.problems} · без полной оценки ${totals.unrated} · опт ${totals.wholesale} · показано ${totals.visible.length}`;
   const p=model.period,dateLabel=v=>v?ddmm(v)+'.'+v.slice(0,4):'—';
-  $('#riskPeriodInfo').textContent=p?`${dateLabel(p.from)}–${dateLabel(p.to)} · ${p.kind==='fbs'?'операции FBS':'финансовый отчёт'} · покрытие по ${dateLabel(p.kind==='fbs'?p.deliveryThrough:p.financeThrough)} · снимок ${dateLabel(p.receivedAt)}`:
+  $('#riskPeriodInfo').textContent=p?.legacy?`${dateLabel(p.from)}–${dateLabel(p.to)} · отчёт WB получен · полнота финансовых данных не подтверждена`:p?`${dateLabel(p.from)}–${dateLabel(p.to)} · ${p.kind==='fbs'?'операции FBS':'финансовый отчёт'} · покрытие по ${dateLabel(p.kind==='fbs'?p.deliveryThrough:p.financeThrough)} · снимок ${dateLabel(p.receivedAt)}`:
     'Нет сопоставимого снимка за выбранный период';
   $('#riskEconomyInfo').textContent=riskMessage();
   el.innerHTML=totals.visible.length?totals.visible.map(r=>riskRow(r,model.rows.indexOf(r))).join(''):'<p class="hint">В списке нет товаров для выбранного фильтра.</p>';
