@@ -85,6 +85,21 @@ code{font:600 12px var(--f-n);background:#0e0d13;border-radius:6px;padding:1px 5
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));z-index:30;background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:700;font-size:14px;max-width:calc(100% - 32px)}
 .empty{padding:26px 18px;text-align:center;color:var(--muted)}.empty b{display:block;color:var(--fg);margin-bottom:6px}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--muted);border-top-color:transparent;border-radius:50%;animation:sp 1s linear infinite;vertical-align:-2px}@keyframes sp{to{transform:rotate(1turn)}}
+.risk-page{min-width:0}.risk-page h2{margin-top:12px}
+.risk-controls,.risk-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:10px 0}
+.risk-controls label{font-size:13px;font-weight:700}.risk-controls select{width:auto;min-width:110px}
+.risk-check{display:inline-flex;align-items:center;gap:8px}
+.risk-row{min-width:0;border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.risk-row summary{cursor:pointer}.risk-row summary small{color:var(--muted);margin-left:8px}
+.risk-dots{display:flex;flex-wrap:wrap;gap:4px;padding-top:5px}
+.risk-dots span{font-size:11px;padding:2px 6px;border:1px solid currentColor;border-radius:10px;color:var(--risk)}
+.risk-card-grid,.risk-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:8px;margin:9px 0}
+.risk-item{min-width:0;padding:10px;border:1px solid var(--line);border-left:3px solid var(--risk);border-radius:8px;overflow-wrap:anywhere}
+.risk-item h3,.risk-item p,.risk-item small{margin:0 0 5px;font-size:13px}.risk-item small{display:block;color:var(--muted)}
+.risk-status{color:var(--risk);font-size:12px}.risk-value{font-size:18px;font-weight:800}
+.risk-green{--risk:#78d5a5}.risk-yellow{--risk:#efc77a}.risk-red{--risk:#ff969e}.risk-gray{--risk:#a8a8bb}
+.risk-input{min-width:0;display:grid;gap:4px;font-size:13px}.risk-input input{width:100%;min-width:0;box-sizing:border-box}
+.risk-page :focus-visible,#riskForm :focus-visible{outline:2px solid currentColor;outline-offset:3px}
 </style>
 </head>
 <body>
@@ -98,6 +113,9 @@ code{font:600 12px var(--f-n);background:#0e0d13;border-radius:6px;padding:1px 5
 </div></nav>
 <div class="back" id="back" hidden><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast" hidden></div>
+<script src="risk-model.js"></script>
+<script src="workshop-economy.js"></script>
+<script src="local-wb-plan.js"></script>
 <script>
 (function(){
 "use strict";
@@ -123,10 +141,10 @@ function range(){
     case"pm":return [iso(new Date(y,m-1,1)),iso(new Date(y,m,0)),new Date(y,m-1,1).toLocaleDateString("ru-RU",{month:"long"})];
     default:return [S.from||D(29),S.to||iso(t),ddmm(S.from)+"–"+ddmm(S.to)]}
 }
-async function gGet(p){
+async function gGet(p,options={}){
   if(!(/^https:\/\/[^\/]+\/.+/.test(S.url)||/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(S.url)))throw new Error("Сначала подключите таблицу: «Ещё» → «Подключение».");
   const u=S.url+"?"+Object.entries(p).map(([k,v])=>k+"="+encodeURIComponent(v)).join("&");
-  let r;try{r=await fetch(u,{redirect:"follow"})}catch(e){throw new Error("Нет связи с Google. Проверьте интернет.")}
+  let r;try{r=await fetch(u,{redirect:"follow",signal:options.signal})}catch(e){throw new Error("Нет связи с Google. Проверьте интернет.")}
   try{return await r.json()}catch(e){throw new Error("Google ответил не данными. Проверьте развертывание скрипта.")}
 }
 async function gPost(b){let r;try{r=await fetch(S.url,{method:"POST",redirect:"follow",body:JSON.stringify(Object.assign({key:S.key},b))})}catch(e){throw new Error("Нет связи с Google.")}return r.json()}
@@ -256,15 +274,122 @@ async function exportXlsx(btn){
   btn.disabled=false;btn.textContent=t0;
 }
 const SORTS=[["revenue","Выручка"],["profit","Прибыль"],["margin","Маржа"],["drr","ДРР"],["buy","Выкуп"],["stock","Остаток"]];
+/* Зоны риска используют отдельные снимки и настройки текущего сеанса. */
+let riskOpen=false,riskDays=28,riskOnly=false;
+const riskOverrides=new Map(),riskExpanded=new Set();
+const riskLabels={28:'28 дней',90:'90 дней',60:'60 дней FBS'};
+const riskShort={green:'цель',yellow:'внимание',red:'риск',gray:'нет оценки'};
+const riskEntry=()=>
+  `<div class="card"><button type="button" class="btn main" data-act="risk-open">Зоны риска WB</button></div>`;
+const riskToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format();
+let riskReport=null,riskRequest=0,riskLoading=false;
+const localDate=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'});
+function localPlan(){return LocalWbPlan.read(localStorage)}
+function riskState(){
+  const packet=localPlan(),items=R?.items||[];
+  const catalog=[...items,...(packet.rows||[]).filter(row=>!items.some(item=>String(item.nm)===row.sku))
+    .map(row=>({nm:row.sku,title:'Артикул '+row.sku}))];
+  return WbRisk.build(WorkshopEconomy.source(riskReport,LocalWbPlan.forRisks(packet),riskDays,riskToday(),catalog),
+    riskDays,riskToday(),riskOverrides);
+}
+function riskMessage(){
+  const p=localPlan();
+  return p.error||('Локальный расчёт «Мастерской» · '+localDate.format(p.at)+' МСК · артикулов '+p.rows.length);
+}
+function riskPlanHtml(sku){
+  const p=localPlan(),r=p.rows?.find(row=>row.sku===sku);
+  if(p.error||!r||r.cost===null){
+    const reason=p.error||(!r?'Для артикула нет локального плана':'Себестоимость не подтверждена');
+    return '<p class="risk-item risk-gray" data-local-plan>'+esc(reason)+'</p>';
+  }
+  const money=n=>n===null?'—':rub(n,2),margin=r.margin===null?'—':pct(r.margin,2);
+  return '<p class="hint" data-local-plan>План «Мастерской» · себестоимость '+money(r.cost)+
+    ' · цена после скидки '+money(r.price)+' · прибыль с продажи '+money(r.profit)+
+    ' · маржа '+margin+' · прибыль/час '+money(r.perHour)+'</p>';
+}
+async function riskLoad(){
+  const request=++riskRequest, days=riskDays, today=riskToday();
+  riskLoading=true; riskReport=null; riskRenderRows();
+  const [from,to]=WorkshopEconomy.range(days,today);
+  let report;
+  if(S.url&&S.key){
+    try { report=await gGet({action:"report",key:S.key,from,to,tax:S.tax,base:S.base},{signal:AbortSignal.timeout(15000)}); } catch (_) {}
+  }
+  if(request!==riskRequest||!riskOpen)return;
+  if(report?.ok===true&&report.from===from&&report.to===to&&Array.isArray(report.items))riskReport=report;
+  riskLoading=false; riskRenderRows();
+}
+function riskValue(m){
+  if(typeof m.value!=='number')return '—';
+  if(m.unit==='money')return rub(m.value,2);
+  if(m.unit==='percent')return pct(m.value,2);
+  return n1(m.value,1)+' дн.';
+}
+function riskRow(r,i){
+  const key=r.p.channel+'-'+i+'-'+r.id;
+  const settings=r.p.channel==='wb'&&/^[1-9]\d{3,15}$/.test(r.id);
+  return `<details class="risk-row" data-risk-row="${esc(key)}" ${riskExpanded.has(key)?'open':''}>
+    <summary><b>${esc(r.p.title||r.id||'Без названия')}</b>
+      <small>${r.p.channel==='wb'?'Артикул '+esc(r.id||'не указан'):'Опт'}</small>
+      <span class="risk-dots">${r.indicators.map(m=>`<span class="risk-${m.color}" title="${m.name} — ${m.label}">${m.name} · ${riskShort[m.color]}</span>`).join('')}</span>
+    </summary>
+    ${riskPlanHtml(r.id)}<div class="risk-card-grid">${r.indicators.map(m=>`<div class="risk-item risk-${m.color}" data-risk-metric="${m.key}">
+      <h3>${m.name}</h3><div class="risk-value">${riskValue(m)}</div><b class="risk-status">${m.label}</b>
+      <p>${esc(m.reason)}</p>${m.meta?`<p>${esc(m.meta)}</p>`:''}
+      <small>${m.formula}</small>
+      ${m.applicable===false?'':`<small>Действие · ${m.action}</small>`}
+    </div>`).join('')}</div>
+    ${settings?`<button type="button" class="btn" data-risk-settings="${esc(r.id)}">Пороги артикула</button>`:''}
+  </details>`;
+}
+function riskHtml(){
+  return `<section class="card risk-page"><button type="button" class="btn" data-act="risk-back">← Товары</button>
+    <h2>Зоны риска WB</h2><p class="hint" id="riskEconomyInfo" aria-live="polite"></p><button type="button" class="btn" data-act="risk-refresh">Обновить сверку</button>
+    <div class="risk-controls"><label>Период <select id="riskDays" class="inp">${[28,90,60].map(days=>`<option value="${days}" ${days===riskDays?'selected':''}>${riskLabels[days]}</option>`).join('')}</select></label>
+    <label class="risk-check"><input type="checkbox" id="riskOnly" ${riskOnly?'checked':''}> Только проблемные товары</label></div>
+    <p class="hint" id="riskPeriodInfo"></p><p class="hint" id="riskCounts" aria-live="polite"></p>
+    <div id="riskRows"></div></section>`;
+}
+function riskRenderRows(){
+  const el=$('#riskRows');if(!el)return;
+  const model=riskState(),totals=WbRisk.summarize(model.rows,riskOnly);
+  $('#riskCounts').textContent=`WB ${totals.wb} · проблемных ${totals.problems} · опт ${totals.wholesale} · показано ${totals.visible.length}`;
+  const p=model.period,dateLabel=v=>v?ddmm(v)+'.'+v.slice(0,4):'—';
+  $('#riskPeriodInfo').textContent=p?`${dateLabel(p.from)}–${dateLabel(p.to)} · ${p.kind==='fbs'?'операции FBS':'финансовый отчёт'} · покрытие по ${dateLabel(p.kind==='fbs'?p.deliveryThrough:p.financeThrough)} · снимок ${dateLabel(p.receivedAt)}`:
+    'Нет сопоставимого снимка за выбранный период';
+  $('#riskEconomyInfo').textContent=riskMessage();
+  el.innerHTML=totals.visible.length?totals.visible.map(r=>riskRow(r,model.rows.indexOf(r))).join(''):'<p class="hint">В списке нет товаров для выбранного фильтра.</p>';
+}
+function riskSettings(id){
+  const match=riskState().rows.find(r=>r.id===id&&r.p.channel==='wb');if(!match)return;
+  const fields=Object.entries(WbRisk.FIELDS);
+  const old=riskOverrides.get(id)||WbRisk.DEFAULTS;
+  const inputs=fields.map(([name,f])=>`<label class="risk-input"><span>${f.label}</span><input class="inp" type="number" step="any" min="${f.min}" ${f.max!=null?`max="${f.max}"`:''} name="${name}" value="${old[name]==null?'':old[name]*(f.scale||1)}"></label>`).join('');
+  openSheet(`<h2>Пороги артикула ${esc(id)}</h2><p class="hint">Действуют до перезагрузки страницы.</p>
+    <form id="riskForm" novalidate><div class="risk-settings-grid">${inputs}</div>
+    <p class="hint neg" id="riskError" role="alert"></p>
+    <div class="risk-actions"><button type="submit" class="btn main">Применить пороги</button><button type="button" class="btn" data-risk-close>Закрыть</button></div></form>`,sheet=>{
+    const f=sheet.querySelector('#riskForm');
+    sheet.querySelector('[data-risk-close]').onclick=closeSheet;
+    f.onsubmit=e=>{
+      e.preventDefault();
+      const raw=Object.fromEntries(fields.map(([name])=>[name,f.elements.namedItem(name).value]));
+      const next=WbRisk.thresholds(raw);
+      if(next.error){sheet.querySelector('#riskError').textContent=next.error;return}
+      riskOverrides.set(id,next.values);closeSheet();riskRenderRows();toast('Пороги обновлены для '+id);
+    };
+  });
+}
 function goodsHtml(){
-  if(!R)return sumHtml();
+  if(riskOpen)return riskHtml();
+  if(!R)return riskEntry()+sumHtml();
   let L=R.items.filter(o=>o.nm&&(o.revenue||o.ordQ||o.adSum||o.fbo||o.fbs));
   if(q)L=L.filter(o=>(o.title+" "+o.art+" "+o.nm).toLowerCase().includes(q));
   const key={revenue:o=>o.revenue,profit:o=>o.profit,margin:o=>m(o).margin||-9,drr:o=>m(o).drrO||0,buy:o=>-(m(o).buy||2),stock:o=>o.fbo+o.fbs}[S.sort];
   L.sort((a,b)=>key(b)-key(a));
   const z=R.items.find(o=>!o.nm),noT=R.items.filter(o=>o.nm&&!o.title&&(o.revenue||o.ordQ)).length;
   return `${noT?`<div class="banner">У ${noT} товаров нет названия и фото: карточки WB не загрузились${R.status&&R.status.errCards?" — "+esc(R.status.errCards):""}. В таблице: меню «WB Аналитика» → «Обновить карточки (названия и фото)». Нужна категория «Контент» в ключе WB.</div>`:""}
-  <input class="search" id="q" type="search" placeholder="Поиск: название, артикул" value="${esc(q)}">
+   ${riskEntry()}<input class="search" id="q" type="search" placeholder="Поиск: название, артикул" value="${esc(q)}">
   <div class="chips">${SORTS.map(([k,l])=>`<button type="button" class="chip ${S.sort===k?"on":""}" data-sort="${k}">${l}</button>`).join("")}</div>
   ${L.length?`<div class="list">${L.map(o=>{const x=m(o);return `<button type="button" class="row" data-nm="${o.nm}"><span class="ph" style="${o.photo?`background-image:url('${esc(o.photo)}')`:""}">${o.photo?"":"нет"}</span>
    <span class="info"><b>${esc(o.title||("Арт. "+o.nm))}</b><small>${esc(o.art||"")} · ${o.nm}</small><small>${n1(o.netQ,0)} шт · выкуп ${pct(x.buy,0)} · ДРР ${pct(x.drrO,0)} · ост. ${n1(o.fbo+o.fbs,0)}${o.cost?"":" · <span class=mid>нет закупа</span>"}</small></span>
@@ -316,8 +441,10 @@ function moreHtml(){
 function render(){
   document.querySelectorAll(".tabs button").forEach(b=>b.classList.toggle("on",b.dataset.v===S.view));
   $("#per").textContent=range()[2];
+  $("#per").hidden=S.view==='goods'&&riskOpen;
   const M=$("#main");M.innerHTML=(loading&&R?`<p class="hint" style="text-align:center"><span class="spin"></span> Обновляю…</p>`:"")+(S.view==="goods"?goodsHtml():S.view==="stock"?stockHtml():S.view==="more"?moreHtml():sumHtml());
   const qi=$("#q");if(qi)qi.oninput=()=>{q=qi.value.trim().toLowerCase();const p=qi.selectionStart;render();const n=$("#q");n.focus();n.setSelectionRange(p,p)};
+  if(S.view==='goods'&&riskOpen)riskRenderRows();
 }
 function openSheet(h,mount){const s=$("#sheet");s.innerHTML=h;$("#back").hidden=false;s.scrollTop=0;if(mount)mount(s)}
 function closeSheet(){$("#back").hidden=true;$("#sheet").innerHTML=""}
@@ -397,7 +524,11 @@ function openCosts(){
   });
 }
 document.addEventListener("click",e=>{
-  const tb=e.target.closest(".tabs button");if(tb){S.view=tb.dataset.v;save();render();window.scrollTo(0,0);return}
+  const tb=e.target.closest(".tabs button");if(tb){riskOpen=false;S.view=tb.dataset.v;save();render();window.scrollTo(0,0);return}
+  const risk=e.target.closest('[data-risk-settings]');if(risk){riskSettings(risk.dataset.riskSettings);return}
+  if(e.target.closest('[data-act=risk-open]')){riskOpen=true;render();riskLoad();window.scrollTo(0,0);return}
+  if(e.target.closest('[data-act=risk-refresh]')){riskLoad();return}
+  if(e.target.closest('[data-act=risk-back]')){riskOpen=false;render();window.scrollTo(0,0);return}
   if(e.target.closest("#per")){openPeriod();return}
   const so=e.target.closest("[data-sort]");if(so){S.sort=so.dataset.sort;save();render();return}
   const nm=e.target.closest("[data-nm]");if(nm&&R){openItem(+nm.dataset.nm);return}
@@ -412,10 +543,19 @@ document.addEventListener("click",e=>{
     catch(x){toast(x.message);a.disabled=false;a.textContent="Проверить и сохранить"}})()}
 });
 document.addEventListener("change",e=>{
+  if(e.target.id==='riskDays'){riskDays=Number(e.target.value);riskLoad();return}
+  if(e.target.id==='riskOnly'){riskOnly=e.target.checked;riskRenderRows();return}
   if(e.target.id==="s_tax"){const v=num(e.target.value);if(v>=0&&v<=30){S.tax=v/100;save();toast("Налог "+n1(v,2)+"%");load()}else toast("Введите число от 0 до 30")}
   if(e.target.id==="s_base"){S.base=e.target.value;save();load()}
 });
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&R&&Date.now()-(R.at||0)>10*60000)load()});
+window.addEventListener("storage",e=>{if(riskOpen&&(e.key===null||e.key===LocalWbPlan.KEY))riskRenderRows()});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState!=="visible")return;if(riskOpen)riskLoad();else if(R&&Date.now()-(R.at||0)>10*60000)load()});
+document.addEventListener('toggle',e=>{
+  const row=e.target.dataset?.riskRow;if(!row||!e.target.isConnected)return;
+  if(e.target.open)riskExpanded.add(row);else riskExpanded.delete(row);
+},true);
+window.addEventListener("pageshow",()=>{if(riskOpen)riskRenderRows()});
+setInterval(()=>{if(riskOpen&&document.visibilityState==="visible")riskRenderRows()},60000);
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 window.__w={S:()=>S,R:()=>R,m,load,xlsxBook};
 render();load();
