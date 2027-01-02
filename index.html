@@ -100,6 +100,7 @@ code{font:600 12px var(--f-n);background:#0e0d13;border-radius:6px;padding:1px 5
 .risk-green{--risk:#78d5a5}.risk-yellow{--risk:#efc77a}.risk-red{--risk:#ff969e}.risk-gray{--risk:#a8a8bb}
 .risk-input{min-width:0;display:grid;gap:4px;font-size:13px}.risk-input input{width:100%;min-width:0;box-sizing:border-box}
 .risk-page :focus-visible,#riskForm :focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.product-thumb{width:44px;height:44px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-inline-end:8px}.product-thumb[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -337,11 +338,28 @@ function riskValue(m){
   if(m.unit==='percent')return pct(m.value,2);
   return n1(m.value,1)+' дн.';
 }
+
+function productThumbSource(value){
+  if(typeof value!=='string')return '';
+  try{
+    const url=new URL(value);
+    if(url.protocol!=='https:'||url.port||url.username||url.password||
+      !/^(?:[a-z0-9-]+\.)*(?:wbbasket\.ru|wb\.net|wbstatic\.net)$/i.test(url.hostname))return '';
+    return /\.(?:jpe?g|png|webp|avif)$/i.test(url.pathname)?url.href:'';
+  }catch(_){return '';}
+}
+function productThumb(value,title){
+  const src=productThumbSource(value);
+  return src?`<img class="product-thumb" src="${esc(src)}" alt="Фото: ${esc(title||'товар')}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:'';
+}
+document.addEventListener('error',event=>{
+  if(event.target instanceof HTMLImageElement&&event.target.classList.contains('product-thumb'))event.target.hidden=true;
+},true);
 function riskRow(r,i,item){
   const key=r.p.channel+'-'+i+'-'+r.id;
   const settings=r.p.channel==='wb'&&/^[1-9]\d{3,15}$/.test(r.id);
   return `<details class="risk-row" data-risk-row="${esc(key)}" ${riskExpanded.has(key)?'open':''}>
-    <summary><b>${esc(r.p.title||r.id||'Без названия')}</b>
+    <summary>${item&&String(item.nm)===r.id?productThumb(item.photo,r.p.title):''}<b>${esc(r.p.title||r.id||'Без названия')}</b>
       <small>${r.p.channel==='wb'?'Артикул '+esc(r.id||'не указан')+(r.p.art?' · '+esc(r.p.art):''):'Опт'}</small>
       <span class="risk-dots">${r.indicators.map(m=>`<span class="risk-${m.color}" title="${m.name} — ${m.label}">${m.name} · ${riskShort[m.color]}</span>`).join('')}</span>
     </summary>
